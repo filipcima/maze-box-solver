@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maze Puzzle Box – Solution Finder</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px 16px; color: #222; }
+  h1 { margin: 0 0 4px; } h1 span { color: #FF6A1A; }
+  .sub { color: #666; margin: 0 0 20px; }
+  form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
+  label { display: grid; font-size: 14px; color: #555; gap: 4px; }
+  input, select, button { font: inherit; padding: 8px 10px; border: 1px solid #bbb; border-radius: 8px; }
+  button { background: #FF6A1A; color: #fff; border: 0; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  details { grid-column: 1 / -1; } details > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 8px; }
+  #status { margin: 16px 0 8px; min-height: 1.5em; } #status.err { color: #b00020; }
+  #result { display: none; } canvas { width: 100%; height: auto; border-radius: 8px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .hint { font-size: 14px; color: #555; } footer { margin-top: 32px; font-size: 13px; color: #888; }
+</style>
+</head>
+<body>
+<h1>Maze Puzzle Box <span>Solution Finder</span></h1>
+<p class="sub">Stuck? Enter the settings the box was made with in MakerWorld Customize and see its hidden maze.</p>
+
+<form id="f">
+  <label>Difficulty
+    <select name="Difficulty"><option>Easy</option><option selected>Medium</option><option>Hard</option><option>Custom</option></select>
+  </label>
+  <label>Seed <input name="Seed" type="number" min="1" max="99999" step="1" value="2611" required></label>
+  <button id="go">Show the maze</button>
+  <details>
+    <summary class="hint">Advanced – only if you changed these in Customize</summary>
+    <div>
+      <label>CavityLength <input name="CavityLength" type="number" min="40" max="120" step="1" value="85"></label>
+      <label>CavityDiameter <input name="CavityDiameter" type="number" min="14" max="28" step="1" value="20"></label>
+      <label>CellPitch (Custom only) <input name="CellPitch" type="number" min="5" max="8" step="0.5" value="5"></label>
+    </div>
+  </details>
+</form>
+
+<p id="status"></p>
+<div id="result">
+  <div class="row">
+    <button id="reveal" type="button">Reveal the way out (spoiler!)</button>
+    <span class="hint" id="info"></span>
+  </div>
+  <canvas id="c"></canvas>
+  <p class="hint">The core unrolled, seen from the outside. Hold the base still: the ● is where the nub sits when the box is closed,
+    the left and right edges are the same place on the round core. Dotted lines go around the back.</p>
+</div>
+
+<footer>Runs the original OpenSCAD maze generator right in your browser (first run downloads ~11 MB). Nothing is sent anywhere.</footer>
+
+<script type="module">
+import { createOpenSCAD } from "https://cdn.jsdelivr.net/npm/openscad-wasm-prebuilt@1.2.0/dist/openscad.js";
+
+const $ = id => document.getElementById(id);
+const scad = fetch("maze.scad").then(r => r.text());
+let maze = null, shown = false;
+
+$("f").onsubmit = async e => {
+  e.preventDefault();
+  const p = Object.fromEntries(new FormData(e.target));
+  $("go").disabled = true; $("result").style.display = "none";
+  status("Generating the maze…");
+  try {
+    maze = await generate(p);
+    shown = false; $("reveal").textContent = "Reveal the way out (spoiler!)";
+    $("info").textContent = `${maze.rows} × ${maze.cols} cells` +
+      (maze.seed !== maze.seed_asked ? ` · seed ${maze.seed_asked} gives maze #${maze.seed} (too short mazes are skipped)` : "");
+    draw(); status(""); $("result").style.display = "block";
+  } catch (err) { status(err.message, true); }
+  $("go").disabled = false;
+};
+
+$("reveal").onclick = () => {
+  shown = !shown; $("reveal").textContent = shown ? "Hide the way out" : "Reveal the way out (spoiler!)"; draw();
+};
+
+function status(t, err = false) { $("status").textContent = t; $("status").className = err ? "err" : ""; }
+
+async function generate(p) {
+  const log = [];
+  const o = await createOpenSCAD({ noInitialRun: true, print: t => log.push(t), printErr: t => log.push(t) });
+  const m = o.getInstance();
+  m.FS.writeFile("/maze.scad", await scad);
+  const args = ["/maze.scad", "-o", "/out.echo", "-D", `Difficulty="${p.Difficulty}"`];
+  for (const k of ["Seed", "CavityLength", "CavityDiameter", "CellPitch"]) args.push("-D", `${k}=${Number(p[k])}`);
+  try { m.callMain(args); } catch (_) { /* exit() throws in some builds, the output decides */ }
+  let out = "";
+  try { out = m.FS.readFile("/out.echo", { encoding: "utf8" }); } catch (_) {}
+  const j = out.match(/MAZE_JSON(\{.*\})/);
+  if (!j) {
+    const a = log.join("\n").match(/assertion failed: "?([^"\n]*)/i);
+    throw new Error(a ? a[1] : "OpenSCAD failed:\n" + log.slice(-3).join("\n"));
+  }
+  return JSON.parse(j[1].replace(/\\"/g, '"'));
+}
+
+function draw() {
+  const d = maze, rf = d.r_floor, a = d.a * Math.PI / 180, circ = 2 * Math.PI * rf;
+  const hx = d.hw_a * Math.PI / 180 * rf, hz = d.groove_w / 2;
+  const x0 = -hx - 1, x1 = circ - hx + 1, z0 = d.flange_h - 6, z1 = d.core_top + 8;
+  const S = 12, cv = $("c"), g = cv.getContext("2d");
+  cv.width = (x1 - x0) * S; cv.height = (z1 - z0) * S;
+  const X = x => (x - x0) * S, Y = z => (z1 - z) * S;
+  const rect = (xa, xb, za, zb, c) => { g.fillStyle = c; g.fillRect(X(xa), Y(zb), (xb - xa) * S, (zb - za) * S); };
+  const xy = i => [(i % d.cols) * a * rf, d.z0 + Math.floor(i / d.cols) * d.pitch];
+
+  g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height);
+  rect(x0, x1, d.flange_h, d.core_top, "#2F5D8A");
+  for (const [p, q] of d.edges) {
+    const [[xa, za], [xb, zb]] = [xy(p), xy(q)].sort((u, v) => u[0] - v[0] || u[1] - v[1]);
+    if (xb - xa > circ / 2) {
+      rect(xb - hx, x1, za - hz, za + hz, "#fff"); rect(x0, xa + hx, za - hz, za + hz, "#fff");
+    } else rect(Math.min(xa, xb) - hx, Math.max(xa, xb) + hx, Math.min(za, zb) - hz, Math.max(za, zb) + hz, "#fff");
+  }
+  const [ex, ez] = xy(d.exit);
+  rect(ex - hx, ex + hx, ez - hz, d.core_top + 0.5, "#fff");
+
+  g.font = `${1.6 * S}px system-ui`; g.fillStyle = "#222"; g.textAlign = "center";
+  g.fillText("open ↑", X(ex), Y(d.core_top + 3));
+  if (shown) {
+    g.strokeStyle = "#FF6A1A"; g.lineWidth = 0.6 * S; g.lineCap = "round";
+    const pts = d.solution.map(xy).concat([[ex, d.core_top + 1]]);
+    for (let k = 0; k + 1 < pts.length; k++) {
+      const [p, q] = [pts[k], pts[k + 1]];
+      if (Math.abs(p[0] - q[0]) < circ / 2) { line(p, q, []); continue; }
+      const s = p[0] < q[0] ? -1 : 1;
+      line(p, [p[0] + s * a * rf / 2, p[1]], [0.5 * S, 0.9 * S]);
+      line(q, [q[0] - s * a * rf / 2, q[1]], [0.5 * S, 0.9 * S]);
+    }
+  }
+  const [sx, sz] = xy(d.start);
+  g.beginPath(); g.arc(X(sx), Y(sz), 0.9 * S, 0, 2 * Math.PI);
+  g.fillStyle = "#E3A72F"; g.fill(); g.lineWidth = 0.15 * S; g.strokeStyle = "#000"; g.stroke();
+  g.fillStyle = "#222"; g.textAlign = "left"; g.fillText("closed", X(sx + 1.5), Y(d.flange_h - 3.5));
+
+  function line(p, q, dash) {
+    g.setLineDash(dash); g.beginPath(); g.moveTo(X(p[0]), Y(p[1])); g.lineTo(X(q[0]), Y(q[1])); g.stroke(); g.setLineDash([]);
+  }
+}
+</script>
+</body>
+</html>
