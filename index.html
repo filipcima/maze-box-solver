@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Maze Puzzle Box – Solution Finder</title>
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px 16px; color: #222; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 24px 16px; color: #222; }
   h1 { margin: 0 0 4px; } h1 span { color: #FF6A1A; }
   .sub { color: #666; margin: 0 0 20px; }
   form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
@@ -15,10 +15,18 @@
   button:disabled { opacity: .5; cursor: wait; }
   details { grid-column: 1 / -1; } details > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 8px; }
   #status { margin: 16px 0 8px; min-height: 1.5em; } #status.err { color: #b00020; }
-  #result { display: none; } canvas { width: 100%; height: auto; border-radius: 8px; }
+  #result { display: none; }
+  .views { display: grid; grid-template-columns: 1fr 1.3fr; gap: 16px; align-items: start; }
+  @media (max-width: 720px) { .views { grid-template-columns: 1fr; } }
+  #view3d { aspect-ratio: 3 / 4; border-radius: 8px; background: #eef1f5; cursor: grab; touch-action: none; }
+  #c { width: 100%; height: auto; border-radius: 8px; }
   .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .hint { font-size: 14px; color: #555; } footer { margin-top: 32px; font-size: 13px; color: #888; }
 </style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
 </head>
 <body>
 <h1>Maze Puzzle Box <span>Solution Finder</span></h1>
@@ -46,18 +54,25 @@
     <button id="reveal" type="button">Reveal the way out (spoiler!)</button>
     <span class="hint" id="info"></span>
   </div>
-  <canvas id="c"></canvas>
-  <p class="hint">The core unrolled, seen from the outside. Hold the base still: the ● is where the nub sits when the box is closed,
-    the left and right edges are the same place on the round core. Dotted lines go around the back.</p>
+  <div class="views">
+    <div id="view3d"></div>
+    <canvas id="c"></canvas>
+  </div>
+  <p class="hint">Left: the core in 3D, drag to turn it. Right: the core unrolled, seen from the outside. Hold the base still:
+    the ● is where the nub sits when the box is closed, the left and right edges of the map are the same place on the round core.
+    Dotted lines go around the back.</p>
 </div>
 
 <footer>Runs the original OpenSCAD maze generator right in your browser (first run downloads ~11 MB). Nothing is sent anywhere.</footer>
 
 <script type="module">
 import { createOpenSCAD } from "https://cdn.jsdelivr.net/npm/openscad-wasm-prebuilt@1.2.0/dist/openscad.js";
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const $ = id => document.getElementById(id);
 const scad = fetch("maze.scad").then(r => r.text());
+const COLORS = { wall: "#2F5D8A", groove: "#fff", path: "#FF6A1A", nub: "#E3A72F" };
 let maze = null, shown = false;
 
 $("f").onsubmit = async e => {
@@ -70,13 +85,15 @@ $("f").onsubmit = async e => {
     shown = false; $("reveal").textContent = "Reveal the way out (spoiler!)";
     $("info").textContent = `${maze.rows} × ${maze.cols} cells` +
       (maze.seed !== maze.seed_asked ? ` · seed ${maze.seed_asked} gives maze #${maze.seed} (too short mazes are skipped)` : "");
-    draw(); status(""); $("result").style.display = "block";
+    status(""); $("result").style.display = "block";
+    drawMap(); view3d.build(maze); view3d.paint();
   } catch (err) { status(err.message, true); }
   $("go").disabled = false;
 };
 
 $("reveal").onclick = () => {
-  shown = !shown; $("reveal").textContent = shown ? "Hide the way out" : "Reveal the way out (spoiler!)"; draw();
+  shown = !shown; $("reveal").textContent = shown ? "Hide the way out" : "Reveal the way out (spoiler!)";
+  drawMap(); view3d.paint();
 };
 
 function status(t, err = false) { $("status").textContent = t; $("status").className = err ? "err" : ""; }
@@ -99,49 +116,129 @@ async function generate(p) {
   return JSON.parse(j[1].replace(/\\"/g, '"'));
 }
 
-function draw() {
+// Paints the unrolled core (x = arc length at the groove floor, z = height, both mm) into a canvas.
+// Window x0..x1, z0..z1 at S px/mm. col = colours, null path = no way out drawn.
+function paintMaze(cv, x0, x1, z0, z1, S, col, withPath) {
   const d = maze, rf = d.r_floor, a = d.a * Math.PI / 180, circ = 2 * Math.PI * rf;
   const hx = d.hw_a * Math.PI / 180 * rf, hz = d.groove_w / 2;
-  const x0 = -hx - 1, x1 = circ - hx + 1, z0 = d.flange_h - 6, z1 = d.core_top + 8;
-  const S = 12, cv = $("c"), g = cv.getContext("2d");
-  cv.width = (x1 - x0) * S; cv.height = (z1 - z0) * S;
+  const g = cv.getContext("2d");
+  cv.width = Math.round((x1 - x0) * S); cv.height = Math.round((z1 - z0) * S);
   const X = x => (x - x0) * S, Y = z => (z1 - z) * S;
-  const rect = (xa, xb, za, zb, c) => { g.fillStyle = c; g.fillRect(X(xa), Y(zb), (xb - xa) * S, (zb - za) * S); };
+  // grooves are drawn once more one turn left and right, so any window that wraps stays seamless
+  const rect = (xa, xb, za, zb, c) => {
+    g.fillStyle = c;
+    for (const k of [-circ, 0, circ]) g.fillRect(X(xa + k), Y(zb), (xb - xa) * S, (zb - za) * S);
+  };
   const xy = i => [(i % d.cols) * a * rf, d.z0 + Math.floor(i / d.cols) * d.pitch];
+  const line = (p, q, dash) => {
+    for (const k of [-circ, 0, circ]) {
+      g.setLineDash(dash); g.beginPath(); g.moveTo(X(p[0] + k), Y(p[1])); g.lineTo(X(q[0] + k), Y(q[1])); g.stroke();
+    }
+    g.setLineDash([]);
+  };
 
-  g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height);
-  rect(x0, x1, d.flange_h, d.core_top, "#2F5D8A");
+  g.fillStyle = col.bg; g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = col.wall; g.fillRect(0, Y(d.core_top), cv.width, (d.core_top - d.flange_h) * S);
   for (const [p, q] of d.edges) {
-    const [[xa, za], [xb, zb]] = [xy(p), xy(q)].sort((u, v) => u[0] - v[0] || u[1] - v[1]);
-    if (xb - xa > circ / 2) {
-      rect(xb - hx, x1, za - hz, za + hz, "#fff"); rect(x0, xa + hx, za - hz, za + hz, "#fff");
-    } else rect(Math.min(xa, xb) - hx, Math.max(xa, xb) + hx, Math.min(za, zb) - hz, Math.max(za, zb) + hz, "#fff");
+    let [[xa, za], [xb, zb]] = [xy(p), xy(q)].sort((u, v) => u[0] - v[0] || u[1] - v[1]);
+    if (xb - xa > circ / 2) [xa, xb] = [xb, xa + circ];   // wrap-around passage: draw it across the seam
+    rect(xa - hx, xb + hx, Math.min(za, zb) - hz, Math.max(za, zb) + hz, col.groove);
   }
   const [ex, ez] = xy(d.exit);
-  rect(ex - hx, ex + hx, ez - hz, d.core_top + 0.5, "#fff");
-
-  g.font = `${1.6 * S}px system-ui`; g.fillStyle = "#222"; g.textAlign = "center";
-  g.fillText("open ↑", X(ex), Y(d.core_top + 3));
-  if (shown) {
-    g.strokeStyle = "#FF6A1A"; g.lineWidth = 0.6 * S; g.lineCap = "round";
+  rect(ex - hx, ex + hx, ez - hz, d.core_top + 0.5, col.groove);
+  if (withPath) {
+    g.strokeStyle = COLORS.path; g.lineWidth = 0.6 * S; g.lineCap = "round";
     const pts = d.solution.map(xy).concat([[ex, d.core_top + 1]]);
     for (let k = 0; k + 1 < pts.length; k++) {
-      const [p, q] = [pts[k], pts[k + 1]];
+      let [p, q] = [pts[k], pts[k + 1]];
       if (Math.abs(p[0] - q[0]) < circ / 2) { line(p, q, []); continue; }
+      if (col.seamless) { line(p, [q[0] + (p[0] > q[0] ? circ : -circ), q[1]], []); continue; }
       const s = p[0] < q[0] ? -1 : 1;
       line(p, [p[0] + s * a * rf / 2, p[1]], [0.5 * S, 0.9 * S]);
       line(q, [q[0] - s * a * rf / 2, q[1]], [0.5 * S, 0.9 * S]);
     }
   }
-  const [sx, sz] = xy(d.start);
-  g.beginPath(); g.arc(X(sx), Y(sz), 0.9 * S, 0, 2 * Math.PI);
-  g.fillStyle = "#E3A72F"; g.fill(); g.lineWidth = 0.15 * S; g.strokeStyle = "#000"; g.stroke();
-  g.fillStyle = "#222"; g.textAlign = "left"; g.fillText("closed", X(sx + 1.5), Y(d.flange_h - 3.5));
-
-  function line(p, q, dash) {
-    g.setLineDash(dash); g.beginPath(); g.moveTo(X(p[0]), Y(p[1])); g.lineTo(X(q[0]), Y(q[1])); g.stroke(); g.setLineDash([]);
+  if (col.nub) {
+    const [sx, sz] = xy(d.start);
+    g.beginPath(); g.arc(X(sx), Y(sz), 0.9 * S, 0, 2 * Math.PI);
+    g.fillStyle = col.nub; g.fill(); g.lineWidth = 0.15 * S; g.strokeStyle = "#000"; g.stroke();
   }
+  return { X, Y, ex, xy };
 }
+
+function drawMap() {
+  const d = maze, hx = d.hw_a * Math.PI / 180 * d.r_floor, circ = 2 * Math.PI * d.r_floor, S = 12;
+  const cv = $("c"), { X, Y, ex, xy } = paintMaze(cv, -hx - 1, circ - hx + 1, d.flange_h - 6, d.core_top + 8, S,
+    { bg: "#fff", wall: COLORS.wall, groove: COLORS.groove, nub: COLORS.nub }, shown);
+  const g = cv.getContext("2d");
+  g.font = `${1.6 * S}px system-ui`; g.fillStyle = "#222"; g.textAlign = "center";
+  g.fillText("open ↑", X(ex), Y(d.core_top + 3));
+  g.textAlign = "left"; g.fillText("closed", X(xy(d.start)[0] + 1.5), Y(d.flange_h - 3.5));
+}
+
+// 3D core: a cylinder with the maze as colour texture and as displacement (grooves pushed in by GROOVE_D).
+const view3d = (() => {
+  const el = $("view3d");
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  el.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 3 / 4, 1, 1000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.autoRotate = true; controls.autoRotateSpeed = 1.5; controls.enablePan = false;
+  controls.addEventListener("start", () => (controls.autoRotate = false));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(60, 80, 100); scene.add(sun);
+  const group = new THREE.Group(); scene.add(group);
+  const colorCv = document.createElement("canvas"), dispCv = document.createElement("canvas");
+  const colorTex = new THREE.CanvasTexture(colorCv), dispTex = new THREE.CanvasTexture(dispCv);
+  colorTex.colorSpace = THREE.SRGBColorSpace; colorTex.anisotropy = 8;
+  let win = null;
+
+  function resize() {
+    const w = el.clientWidth, h = el.clientHeight;
+    renderer.setSize(w, h, false); renderer.domElement.style.width = "100%"; renderer.domElement.style.height = "100%";
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  new ResizeObserver(resize).observe(el);
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+  return {
+    build(d) {
+      group.clear();
+      const h = d.core_top - d.flange_h, hx = d.hw_a * Math.PI / 180 * d.r_floor, circ = 2 * Math.PI * d.r_floor;
+      // texture spans exactly one turn starting half a groove left of column 0, so u = 0 is the seam
+      win = [-hx, circ - hx, d.flange_h, d.core_top];
+      paintMaze(dispCv, ...win, 20, { bg: "#000", wall: "#000", groove: "#fff", seamless: true }, false);
+      dispTex.needsUpdate = true;
+      const body = new THREE.Mesh(
+        new THREE.CylinderGeometry(d.r_core, d.r_core, h, 512, 256, true),
+        new THREE.MeshStandardMaterial({ map: colorTex, displacementMap: dispTex, displacementScale: -d.groove_d,
+                                         roughness: 0.55, side: THREE.DoubleSide }));
+      // CylinderGeometry starts u = 0 at +Z and runs towards +X, i.e. left to right seen from outside
+      body.rotation.y = -hx / d.r_floor;
+      body.position.y = d.flange_h + h / 2;
+      const inner = new THREE.Mesh(new THREE.CylinderGeometry(d.r_floor, d.r_floor, h, 128, 1, true),
+        new THREE.MeshStandardMaterial({ color: COLORS.wall, side: THREE.BackSide }));
+      inner.position.y = body.position.y;
+      const top = new THREE.Mesh(new THREE.RingGeometry(d.r_cav, d.r_floor, 128),
+        new THREE.MeshStandardMaterial({ color: COLORS.wall, side: THREE.DoubleSide }));
+      top.rotation.x = -Math.PI / 2; top.position.y = d.core_top;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(d.r_out, d.r_out, d.flange_h, 128),
+        new THREE.MeshStandardMaterial({ color: COLORS.wall, roughness: 0.6 }));
+      base.position.y = d.flange_h / 2;
+      group.add(body, inner, top, base);
+      group.position.y = -d.core_top / 2;
+      camera.position.set(0, 25, d.core_top * 2); controls.target.set(0, 0, 0); controls.autoRotate = true;
+      resize();
+    },
+    paint() {
+      if (!win) return;
+      paintMaze(colorCv, ...win, 20, { bg: COLORS.wall, wall: COLORS.wall, groove: "#1f4366", seamless: true, nub: COLORS.nub }, shown);
+      colorTex.needsUpdate = true;
+    },
+  };
+})();
 </script>
 </body>
 </html>
