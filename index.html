@@ -5,23 +5,34 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Maze Puzzle Box – Solution Finder</title>
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 24px 16px; color: #222; }
-  h1 { margin: 0 0 4px; } h1 span { color: #FF6A1A; }
-  .sub { color: #666; margin: 0 0 20px; }
-  form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
-  label { display: grid; font-size: 14px; color: #555; gap: 4px; }
-  input, select, button { font: inherit; padding: 8px 10px; border: 1px solid #bbb; border-radius: 8px; }
-  button { background: #FF6A1A; color: #fff; border: 0; font-weight: 600; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: wait; }
-  details { grid-column: 1 / -1; } details > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 8px; }
-  #status { margin: 16px 0 8px; min-height: 1.5em; } #status.err { color: #b00020; }
-  #result { display: none; }
-  .views { display: grid; grid-template-columns: 1fr 1.3fr; gap: 16px; align-items: start; }
-  @media (max-width: 720px) { .views { grid-template-columns: 1fr; } }
-  #view3d { aspect-ratio: 3 / 4; border-radius: 8px; background: #eef1f5; cursor: grab; touch-action: none; }
-  #c { width: 100%; height: auto; border-radius: 8px; }
-  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
-  .hint { font-size: 14px; color: #555; } footer { margin-top: 32px; font-size: 13px; color: #888; }
+  :root { --orange: #FF6A1A; --line: #e2e5ea; --muted: #667; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 32px 16px; color: #222; background: #f5f6f8; }
+  h1 { margin: 0 0 4px; font-size: 32px; } h1 span { color: var(--orange); }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: end; }
+  @media (max-width: 640px) { .grid3 { grid-template-columns: 1fr; } }
+  label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; color: #444; }
+  input, select, button { font: inherit; height: 44px; padding: 0 12px; border: 1px solid #c8ccd2; border-radius: 8px; width: 100%; background: #fff; }
+  input:focus, select:focus { outline: 2px solid var(--orange); outline-offset: -1px; border-color: transparent; }
+  button { background: var(--orange); color: #fff; border: 0; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.05); } button:disabled { opacity: .5; cursor: wait; }
+  button.ghost { background: #fff; color: var(--orange); border: 2px solid var(--orange); width: auto; padding: 0 18px; }
+  details { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+  summary { cursor: pointer; font-size: 14px; color: var(--muted); }
+  details .grid3 { margin-top: 12px; }
+  #status { margin: 16px 0 0; color: var(--muted); } #status:empty { display: none; } #status.err { color: #b00020; white-space: pre-line; }
+  #result { display: none; margin-top: 8px; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .info { font-size: 14px; color: var(--muted); }
+  .views { display: grid; grid-template-columns: 5fr 7fr; gap: 16px; }
+  @media (max-width: 720px) { .views { grid-template-columns: 1fr; } #view3d { min-height: 420px; } }
+  figure { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+  figcaption { font-size: 13px; line-height: 1.45; color: var(--muted); }
+  #view3d { flex: 1; min-height: 0; border-radius: 8px; background: #eef1f5; cursor: grab; touch-action: none; overflow: hidden; }
+  #c { display: block; width: 100%; height: auto; }
+  footer { margin-top: 32px; font-size: 13px; color: #999; text-align: center; }
 </style>
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -32,35 +43,41 @@
 <h1>Maze Puzzle Box <span>Solution Finder</span></h1>
 <p class="sub">Stuck? Enter the settings the box was made with in MakerWorld Customize and see its hidden maze.</p>
 
-<form id="f">
-  <label>Difficulty
-    <select name="Difficulty"><option>Easy</option><option selected>Medium</option><option>Hard</option><option>Custom</option></select>
-  </label>
-  <label>Seed <input name="Seed" type="number" min="1" max="99999" step="1" value="2611" required></label>
-  <button id="go">Show the maze</button>
+<form id="f" class="card">
+  <div class="grid3">
+    <label>Difficulty
+      <select name="Difficulty"><option>Easy</option><option selected>Medium</option><option>Hard</option><option>Custom</option></select>
+    </label>
+    <label>Seed <input name="Seed" type="number" min="1" max="99999" step="1" value="2611" required></label>
+    <button id="go">Show the maze</button>
+  </div>
   <details>
-    <summary class="hint">Advanced – only if you changed these in Customize</summary>
-    <div>
+    <summary>Advanced – only if you changed these in Customize</summary>
+    <div class="grid3">
       <label>CavityLength <input name="CavityLength" type="number" min="40" max="120" step="1" value="85"></label>
       <label>CavityDiameter <input name="CavityDiameter" type="number" min="14" max="28" step="1" value="20"></label>
       <label>CellPitch (Custom only) <input name="CellPitch" type="number" min="5" max="8" step="0.5" value="5"></label>
     </div>
   </details>
+  <p id="status"></p>
 </form>
 
-<p id="status"></p>
-<div id="result">
-  <div class="row">
-    <button id="reveal" type="button">Reveal the way out (spoiler!)</button>
-    <span class="hint" id="info"></span>
+<div id="result" class="card">
+  <div class="toolbar">
+    <span class="info" id="info"></span>
+    <button id="reveal" type="button" class="ghost">Reveal the way out (spoiler!)</button>
   </div>
   <div class="views">
-    <div id="view3d"></div>
-    <canvas id="c"></canvas>
+    <figure>
+      <div id="view3d"></div>
+      <figcaption>The core in 3D – drag to turn it. The ● is where the nub sits when the box is closed.</figcaption>
+    </figure>
+    <figure>
+      <canvas id="c"></canvas>
+      <figcaption>The core unrolled, seen from the outside with the base held still. The left and right edges are the same
+        place on the round core, dotted lines go around the back.</figcaption>
+    </figure>
   </div>
-  <p class="hint">Left: the core in 3D, drag to turn it. Right: the core unrolled, seen from the outside. Hold the base still:
-    the ● is where the nub sits when the box is closed, the left and right edges of the map are the same place on the round core.
-    Dotted lines go around the back.</p>
 </div>
 
 <footer>Runs the original OpenSCAD maze generator right in your browser (first run downloads ~11 MB). Nothing is sent anywhere.</footer>
